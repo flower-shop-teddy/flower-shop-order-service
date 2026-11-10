@@ -18,7 +18,9 @@ final class OrderMapper {
                 new OrderResponse.Recipient(o.getRecipientName(), o.getRecipientPhone(), o.getAddressLine(),
                         o.getWard(), o.getProvince(), o.getAddressNote()),
                 o.getDeliveryDate(), o.getDeliverySlot(), o.getCardMessage(), o.getCancelReason(),
-                o.getPlacedAt(), o.getConfirmedAt(), o.getDeliveredAt(), o.getCancelledAt());
+                o.getPlacedAt(), o.getConfirmedAt(), o.getDeliveredAt(), o.getCancelledAt(),
+                o.getPaymentOption(), o.getAmountDueNow(), o.getPaymentDeadline(), o.getPaidAmount(), o.getPaidAt(),
+                o.getDepositOutcome());
     }
 
     static StatusHistoryResponse toResponse(OrderStatusHistory h) {

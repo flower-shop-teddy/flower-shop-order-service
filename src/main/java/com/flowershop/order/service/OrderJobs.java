@@ -8,7 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 
-/** Mỗi phút: hủy đơn quá hạn xác nhận, và nhả hàng cho các đơn hủy mà lần trước nhả lỗi. */
+/** Mỗi phút: hủy đơn quá hạn xác nhận / quá hạn cọc, và nhả hàng + quyết toán cọc cho các đơn hủy mà lần trước lỗi. */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -22,7 +22,8 @@ public class OrderJobs {
     public void run() {
         try {
             lifecycle.expireOverduePending(clock.instant());
-            lifecycle.retryUnreleasedStock();
+            lifecycle.expireAwaitingPayment(clock.instant());
+            lifecycle.retryAfterCancel();
         } catch (RuntimeException e) {
             log.error("Order jobs failed", e);   // không để lỗi một lần làm dừng lịch chạy
         }

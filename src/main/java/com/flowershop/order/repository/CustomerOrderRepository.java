@@ -36,16 +36,35 @@ public interface CustomerOrderRepository extends JpaRepository<CustomerOrder, Lo
 
     Page<CustomerOrder> findByStatus(OrderStatus status, Pageable pageable);
 
-    /** Đơn PENDING quá hạn xác nhận. SKIP LOCKED: nhiều instance chạy job không giẫm lên nhau. */
+    /**
+     * Đơn PENDING quá hạn xác nhận (tính từ lúc nhận cọc; đơn COD cũ tính từ lúc đặt).
+     * SKIP LOCKED: nhiều instance chạy job không giẫm lên nhau.
+     */
     @Query(value = """
             SELECT * FROM customer_order
-            WHERE status = 'PENDING' AND placed_at < :placedBefore
+            WHERE status = 'PENDING' AND COALESCE(paid_at, placed_at) < :placedBefore
             ORDER BY placed_at
             LIMIT :limit
             FOR UPDATE SKIP LOCKED
             """, nativeQuery = true)
     List<CustomerOrder> findOverduePendingForUpdate(@Param("placedBefore") Instant placedBefore,
                                                     @Param("limit") int limit);
+
+    /** Đơn chờ cọc đã quá hạn chuyển tiền. */
+    @Query("""
+            select o.orderCode from CustomerOrder o
+            where o.status = com.flowershop.order.domain.OrderStatus.AWAITING_PAYMENT and o.paymentDeadline < :now
+            order by o.paymentDeadline
+            """)
+    List<String> findAwaitingPaymentPastDeadline(@Param("now") Instant now, Pageable pageable);
+
+    /** Đơn đã hủy mà chưa báo được payment-service (quyết toán tiền cọc). */
+    @Query("""
+            select o.orderCode from CustomerOrder o
+            where o.status = com.flowershop.order.domain.OrderStatus.CANCELLED and o.paymentSettled = false
+            order by o.cancelledAt
+            """)
+    List<String> findUnsettledPaymentOrderCodes(Pageable pageable);
 
     /** Đơn đã hủy mà chưa nhả được hàng (inventory lỗi lúc hủy). */
     @Query("""

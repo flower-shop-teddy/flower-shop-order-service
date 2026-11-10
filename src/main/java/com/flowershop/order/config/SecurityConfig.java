@@ -22,7 +22,11 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper objectMapper) throws Exception {
         ApiSecurity.configure(http, objectMapper);
         http.authorizeHttpRequests(auth -> auth
+                // Chính sách cọc + hotline: khách chưa đăng nhập cũng xem được trước khi đặt
+                .requestMatchers(HttpMethod.GET, "/api/v1/orders/policy").permitAll()
                 .requestMatchers("/api/v1/orders/me", "/api/v1/orders/me/**").authenticated()
+                // payment-service báo đã nhận tiền (service token). Gateway không route /internal/**
+                .requestMatchers(HttpMethod.POST, "/internal/v1/orders/*/payment-received").hasAuthority("order:payment-callback")
                 .requestMatchers(HttpMethod.GET, "/api/v1/orders", "/api/v1/orders/**").hasAuthority("order:read")
                 .requestMatchers("/api/v1/orders", "/api/v1/orders/**").hasAuthority("order:manage")
                 .requestMatchers("/actuator/health/**", "/actuator/info").permitAll()

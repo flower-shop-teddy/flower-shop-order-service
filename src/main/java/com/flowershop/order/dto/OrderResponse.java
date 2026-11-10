@@ -1,6 +1,8 @@
 package com.flowershop.order.dto;
 
 import com.flowershop.order.domain.DeliverySlot;
+import com.flowershop.order.domain.DepositOutcome;
+import com.flowershop.order.domain.PaymentOption;
 import com.flowershop.order.domain.OrderStatus;
 
 import java.math.BigDecimal;
@@ -25,7 +27,13 @@ public record OrderResponse(
         Instant placedAt,
         Instant confirmedAt,
         Instant deliveredAt,
-        Instant cancelledAt
+        Instant cancelledAt,
+        PaymentOption paymentOption,
+        BigDecimal amountDueNow,
+        Instant paymentDeadline,
+        BigDecimal paidAmount,
+        Instant paidAt,
+        DepositOutcome depositOutcome
 ) {
     public record Item(String sku, String flowerName, BigDecimal unitPrice, int quantity, BigDecimal lineTotal) {
     }

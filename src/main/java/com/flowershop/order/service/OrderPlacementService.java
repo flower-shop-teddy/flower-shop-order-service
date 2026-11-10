@@ -4,11 +4,13 @@ import com.flowershop.common.error.BusinessException;
 import com.flowershop.order.client.CatalogClient;
 import com.flowershop.order.client.CustomerClient;
 import com.flowershop.order.client.InventoryClient;
+import com.flowershop.order.client.PaymentClient;
 import com.flowershop.order.config.OrderProperties;
 import com.flowershop.order.domain.CustomerOrder;
 import com.flowershop.order.domain.DeliverySlot;
 import com.flowershop.order.domain.OrderRequest;
 import com.flowershop.order.domain.OrderStatus;
+import com.flowershop.order.domain.PaymentOption;
 import com.flowershop.order.dto.OrderResponse;
 import com.flowershop.order.dto.PlaceOrderRequest;
 import com.flowershop.order.error.OrderErrorCode;
@@ -20,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -39,9 +42,10 @@ import java.util.regex.Pattern;
  *   <li>giữ chỗ Idempotency-Key (DB order)</li>
  *   <li>lấy giá từ catalog, địa chỉ từ customer (chỉ đọc, lỗi thì dừng, không cần bù trừ)</li>
  *   <li>giữ hàng bên inventory theo mã đơn</li>
- *   <li>lưu đơn PENDING (DB order)</li>
+ *   <li>tạo khoản cần chuyển trước (cọc / trả đủ) bên payment-service: VietQR</li>
+ *   <li>lưu đơn AWAITING_PAYMENT (DB order); nhận tiền xong mới sang PENDING chờ shop xác nhận</li>
  * </ol>
- * Lỗi sau bước 3 (kể cả timeout không rõ đã giữ được chưa): <b>bù trừ</b> bằng release (idempotent),
+ * Lỗi sau bước 3 (kể cả timeout không rõ đã làm được chưa): <b>bù trừ</b> bằng nhả hàng + hủy khoản thanh toán (idempotent),
  * rồi trả Idempotency-Key để khách thử lại. Nhả không được thì phiếu giữ cũng tự hết hạn bên inventory.
  * Không gọi service khác trong lúc đang giữ transaction DB.
  */
@@ -63,13 +67,14 @@ public class OrderPlacementService {
     private final CatalogClient catalog;
     private final CustomerClient customers;
     private final InventoryClient inventory;
+    private final PaymentClient payments;
     private final OrderProperties props;
     private final Clock clock;
     private final TransactionTemplate tx;
 
     public OrderPlacementService(CustomerOrderRepository orders, OrderRequestRepository requests,
                                  HistoryRecorder history, CatalogClient catalog, CustomerClient customers,
-                                 InventoryClient inventory, OrderProperties props, Clock clock,
+                                 InventoryClient inventory, PaymentClient payments, OrderProperties props, Clock clock,
                                  PlatformTransactionManager txManager) {
         this.orders = orders;
         this.requests = requests;
@@ -77,6 +82,7 @@ public class OrderPlacementService {
         this.catalog = catalog;
         this.customers = customers;
         this.inventory = inventory;
+        this.payments = payments;
         this.props = props;
         this.clock = clock;
         this.tx = new TransactionTemplate(txManager);
@@ -87,6 +93,10 @@ public class OrderPlacementService {
             throw new BusinessException(OrderErrorCode.IDEMPOTENCY_KEY_REQUIRED);
         }
         Map<String, Integer> items = toSortedMap(req.items());
+        PaymentOption option = req.paymentOptionOrDefault();
+        if (option == PaymentOption.COD) {
+            throw new BusinessException(OrderErrorCode.PAYMENT_OPTION_INVALID);
+        }
         Instant now = clock.instant();
 
         Claim claim = tx.execute(s -> claim(customerId, idempotencyKey, hash(req, items), now));
@@ -102,13 +112,21 @@ public class OrderPlacementService {
             Map<String, CatalogClient.Product> products = loadProducts(items);
             CustomerOrder.Recipient recipient = customers.findAddress(customerId, req.addressId());
 
+            // Tổng đơn GỒM phí giao: khớp đúng total lưu trong đơn (CustomerOrder.addItem + shippingFee)
+            BigDecimal total = subtotal(items, products).add(props.rules().shippingFee());
+            BigDecimal dueNow = option.amountDueNow(total, props.rules().depositPercent());
+            Instant deadline = now.plus(props.rules().paymentTtl());
+
             orderCode = tx.execute(s -> "DH_%07d".formatted(orders.nextOrderCodeNumber()));
-            int holdMinutes = (int) props.rules().pendingTtl().plus(props.rules().holdBuffer()).toMinutes();
+            // Giữ hàng đủ lâu cho cả hai chặng: chờ khách chuyển cọc + chờ shop xác nhận
+            int holdMinutes = (int) props.rules().paymentTtl().plus(props.rules().pendingTtl())
+                    .plus(props.rules().holdBuffer()).toMinutes();
             inventory.reserve(orderCode, items, holdMinutes, freshUntil);
+            payments.create(orderCode, customerId, option, dueNow, props.rules().currency(), deadline);
 
             String code = orderCode;
             OrderResponse placed = tx.execute(s -> save(code, customerId, claim.requestId(), items, products,
-                    recipient, req, now));
+                    recipient, req, option, deadline, dueNow, now));
             log.info("Placed order={} customer={} total={}", code, customerId, placed.total());
             return new PlaceResult(placed, true);
         } catch (RuntimeException e) {
@@ -169,17 +187,19 @@ public class OrderPlacementService {
 
     private OrderResponse save(String orderCode, long customerId, Long requestId, Map<String, Integer> items,
                                Map<String, CatalogClient.Product> products, CustomerOrder.Recipient recipient,
-                               PlaceOrderRequest req, Instant now) {
+                               PlaceOrderRequest req, PaymentOption option, Instant deadline, BigDecimal dueNow,
+                               Instant now) {
         CustomerOrder order = CustomerOrder.place(orderCode, customerId, props.rules().currency(),
                 props.rules().shippingFee(), recipient, req.deliveryDate(), req.deliverySlot(),
-                blankToNull(req.cardMessage()), now);
+                blankToNull(req.cardMessage()), option, deadline, now);
         items.forEach((sku, qty) -> {
             CatalogClient.Product p = products.get(sku);
             order.addItem(sku, p.name(), p.unitPrice(), qty);
         });
+        order.fixAmountDueNow(dueNow);
         orders.saveAndFlush(order);
         requests.findById(requestId).orElseThrow().complete(orderCode);
-        history.record(order, null, OrderStatus.PENDING, null);
+        history.record(order, null, OrderStatus.AWAITING_PAYMENT, null);
         return OrderMapper.toResponse(order);
     }
 
@@ -191,6 +211,19 @@ public class OrderPlacementService {
             // Không nhả được: phiếu giữ hàng vẫn tự hết hạn bên inventory, hàng không bị kẹt mãi
             log.error("Compensation failed for order={}, inventory hold will expire by itself", orderCode, e);
         }
+        try {
+            payments.cancel(orderCode, PaymentClient.CancelReason.EXPIRED, false);
+        } catch (RuntimeException e) {
+            // Khoản thanh toán còn PENDING nhưng không có đơn: khách không thấy QR (đơn không tồn tại) nên không chuyển;
+            // lỡ chuyển thì tiền vào được ghi lại, payment-service báo order-service, đơn không có -> nhân viên hoàn
+            log.error("Cancel payment failed for order={} during compensation", orderCode, e);
+        }
+    }
+
+    private static BigDecimal subtotal(Map<String, Integer> items, Map<String, CatalogClient.Product> products) {
+        return items.entrySet().stream()
+                .map(e -> products.get(e.getKey()).unitPrice().multiply(BigDecimal.valueOf(e.getValue())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private static Map<String, Integer> toSortedMap(List<PlaceOrderRequest.Item> items) {
@@ -206,6 +239,7 @@ public class OrderPlacementService {
     /** Dạng chuẩn hóa của request (sản phẩm đã sắp xếp), để so "cùng key, cùng nội dung" không phụ thuộc thứ tự. */
     private static String hash(PlaceOrderRequest req, Map<String, Integer> items) {
         String canonical = req.addressId() + "|" + req.deliveryDate() + "|" + req.deliverySlot() + "|"
+                + req.paymentOptionOrDefault() + "|"
                 + (req.cardMessage() == null ? "" : req.cardMessage()) + "|" + items;
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

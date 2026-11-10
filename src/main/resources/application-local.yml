@@ -6,6 +6,8 @@ spring:
     password: order_pass_local
 
 order:
+  shop:
+    support-phone: ${SHOP_SUPPORT_PHONE:0900000000}
   service-client:
     # Phải khớp secret của client order-service trong application-local.yml của identity-service
     secret: ${ORDER_SERVICE_CLIENT_SECRET:order-service-local-secret-0123456789}

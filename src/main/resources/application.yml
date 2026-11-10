@@ -40,8 +40,10 @@ spring:
 
 order:
   rules:
-    pending-ttl: 60m          # shop phải gọi khách xác nhận trong 60 phút, quá thì đơn tự hủy
-    hold-buffer: 10m          # inventory giữ hàng 70 phút: đơn luôn hủy trước khi phiếu giữ hết hạn
+    deposit-percent: 30       # cọc 30% tổng đơn (làm tròn lên nghìn đồng); khách có thể chọn trả đủ
+    payment-ttl: 15m          # khách phải chuyển cọc trong 15 phút, quá thì đơn tự hủy, nhả hàng
+    pending-ttl: 60m          # đã cọc: shop phải gọi khách xác nhận trong 60 phút (tính từ lúc nhận tiền)
+    hold-buffer: 10m          # inventory giữ hàng 15 + 60 + 10 = 85 phút: đơn luôn hủy trước khi phiếu giữ hết hạn
     min-lead-time: 2h         # đặt trước ít nhất 2 giờ so với đầu khung giờ giao
     max-advance-days: 7       # hoa tươi: chỉ nhận đặt trước tối đa 7 ngày
     shipping-fee: 30000
@@ -50,7 +52,8 @@ order:
     enabled: true
     batch-size: 100
     interval-ms: 60000
-  # Tài khoản client_credentials của order-service ở identity (quyền: customer:read, inventory:reserve)
+  # Tài khoản client_credentials của order-service ở identity
+  # (quyền: customer:read, inventory:reserve, payment:create, payment:cancel)
   service-client:
     client-id: order-service
     secret: ${ORDER_SERVICE_CLIENT_SECRET}
@@ -70,6 +73,12 @@ order:
     base-url: http://inventory-service
     connect-timeout: 2s
     read-timeout: 5s
+  payment:
+    base-url: http://payment-service
+    connect-timeout: 2s
+    read-timeout: 5s
+  shop:
+    support-phone: ${SHOP_SUPPORT_PHONE}   # hiện cho khách: gọi cửa hàng thay vì hủy đơn (hủy sau khi cọc là mất cọc)
 
 eureka:
   client:

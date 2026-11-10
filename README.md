@@ -8,11 +8,25 @@ Cổng local: `8085`
 ## Trạng thái đơn
 
 ```
+AWAITING_PAYMENT ──nhận cọc (payment-service báo)──► PENDING
+   └──quá 15 phút chưa cọc / hủy──► CANCELLED
 PENDING ──confirm──► CONFIRMED ──prepare──► PREPARING ──ship──► DELIVERING ──complete──► DELIVERED
    │                     │
    └──────cancel─────────┴──► CANCELLED          (đã PREPARING thì không hủy được: hoa đã cắm)
 PENDING quá 60 phút chưa xác nhận ──job──► CANCELLED
 ```
+
+## Đặt cọc
+
+- Khách chọn `paymentOption`: `DEPOSIT` (cọc 30% tổng đơn, làm tròn LÊN nghìn đồng) hoặc `FULL` (trả đủ). Số tiền do server
+  tính (`PaymentOption.amountDueNow`), DB chặn tiền cọc > tổng đơn.
+- Đặt xong: tạo khoản thanh toán ở payment-service (VietQR), đơn ở `AWAITING_PAYMENT` 15 phút. payment-service báo
+  "đã nhận tiền" (`POST /internal/v1/orders/{code}/payment-received`, idempotent) thì đơn sang `PENDING`.
+- Hết hạn cọc: hỏi payment-service TRƯỚC (trọng tài về tiền). Tiền vừa tới thì đơn tiếp tục, không thì hủy + nhả hàng.
+- Hủy đơn đã cọc: **khách hủy → mất cọc** (`depositOutcome = FORFEITED`), **shop hủy / quá hạn xác nhận → hoàn cọc**
+  (`REFUND_PENDING`). Ghi `CANCELLED` trước, rồi quyết toán với payment-service; lỗi thì job gọi lại (`payment_settled`).
+- `GET /api/v1/orders/policy` (public): `depositPercent`, `paymentTtlMinutes`, `shippingFee`, `supportPhone`
+  (biến `SHOP_SUPPORT_PHONE`). Web đọc từ đây, không ghi cứng.
 
 ## Đặt đơn: một nghiệp vụ, bốn service
 

@@ -105,6 +105,33 @@ public class CustomerOrder {
     @Column(name = "stock_released", nullable = false)
     private boolean stockReleased;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "payment_option", nullable = false, length = 10, updatable = false)
+    private PaymentOption paymentOption;
+
+    @Column(name = "amount_due_now", nullable = false, precision = 19, scale = 4)
+    private BigDecimal amountDueNow;
+
+    @Column(name = "payment_deadline", updatable = false)
+    private Instant paymentDeadline;
+
+    @Column(name = "paid_amount", precision = 19, scale = 4)
+    private BigDecimal paidAmount;
+
+    @Column(name = "paid_at")
+    private Instant paidAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "deposit_outcome", length = 20)
+    private DepositOutcome depositOutcome;
+
+    @Column(name = "payment_settled", nullable = false)
+    private boolean paymentSettled;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cancelled_by", length = 10)
+    private CancelledBy cancelledBy;
+
     @Column(name = "placed_at", nullable = false, updatable = false)
     private Instant placedAt;
 
@@ -142,11 +169,16 @@ public class CustomerOrder {
 
     public static CustomerOrder place(String orderCode, Long customerId, String currency, BigDecimal shippingFee,
                                       Recipient recipient, LocalDate deliveryDate, DeliverySlot slot,
-                                      String cardMessage, Instant now) {
+                                      String cardMessage, PaymentOption paymentOption, Instant paymentDeadline,
+                                      Instant now) {
         CustomerOrder o = new CustomerOrder();
         o.orderCode = orderCode;
         o.customerId = customerId;
-        o.status = OrderStatus.PENDING;
+        o.status = OrderStatus.AWAITING_PAYMENT;
+        o.paymentOption = paymentOption;
+        o.paymentDeadline = paymentDeadline;
+        o.amountDueNow = BigDecimal.ZERO;
+        o.paymentSettled = true;
         o.currency = currency;
         o.subtotal = BigDecimal.ZERO;
         o.shippingFee = shippingFee;
@@ -172,6 +204,42 @@ public class CustomerOrder {
         total = subtotal.add(shippingFee);
     }
 
+    /** Gọi sau khi đã thêm hết các dòng (tổng đơn đã đủ). */
+    public void fixAmountDueNow(BigDecimal amount) {
+        amountDueNow = amount;
+    }
+
+    /**
+     * Đã nhận tiền cọc / thanh toán. Idempotent: payment-service gửi lại thì không làm gì.
+     * @return true nếu đơn vừa chuyển sang PENDING
+     */
+    public boolean markPaid(BigDecimal amount, Instant at) {
+        if (status == OrderStatus.CANCELLED) {
+            throw new BusinessException(OrderErrorCode.CANCELLED_BEFORE_PAYMENT);
+        }
+        if (status != OrderStatus.AWAITING_PAYMENT) {
+            return false;
+        }
+        status = OrderStatus.PENDING;
+        paidAmount = amount;
+        paidAt = at;
+        return true;
+    }
+
+    public boolean hasPaid() {
+        return paidAt != null;
+    }
+
+    /** Đơn cũ (COD) không có khoản thanh toán nào bên payment-service. */
+    public boolean hasPayment() {
+        return paymentOption != PaymentOption.COD;
+    }
+
+    public void settlePayment(DepositOutcome outcome) {
+        depositOutcome = outcome;
+        paymentSettled = true;
+    }
+
     public void confirm(Instant now) {
         requireStatus(OrderStatus.PENDING);
         status = OrderStatus.CONFIRMED;
@@ -193,15 +261,17 @@ public class CustomerOrder {
     }
 
     /** Hủy trong DB. Hàng bên inventory nhả SAU (stockReleased = false tới khi nhả xong). */
-    public OrderStatus cancel(String reason, Instant now) {
+    public OrderStatus cancel(String reason, CancelledBy by, Instant now) {
         if (!status.isCancellable()) {
             throw new BusinessException(OrderErrorCode.NOT_CANCELLABLE);
         }
         OrderStatus from = status;
         status = OrderStatus.CANCELLED;
         cancelReason = reason;
+        cancelledBy = by;
         cancelledAt = now;
         stockReleased = false;
+        paymentSettled = !hasPayment();
         return from;
     }
 
